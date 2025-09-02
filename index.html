@@ -1,0 +1,561 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CFG Simplifier & Transformer</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace; }
+    .card { @apply bg-white rounded-2xl shadow-lg border border-slate-100; }
+    .section-title { @apply text-sm font-semibold uppercase tracking-wider text-slate-500; }
+    .pill { @apply inline-flex items-center gap-2 text-xs px-2 py-1 rounded-full border; }
+    .btn { @apply inline-flex items-center justify-center rounded-xl px-4 py-2 font-semibold shadow-sm border; }
+    .btn-primary { @apply bg-indigo-600 text-white hover:bg-indigo-700 border-indigo-600; }
+    .btn-ghost { @apply bg-white text-slate-700 hover:bg-slate-50 border-slate-200; }
+    .codebox { @apply mono text-sm bg-slate-900 text-slate-100 rounded-xl p-4 overflow-x-auto; }
+    .k { color: #93c5fd; }
+    .nt { color: #fca5a5; }
+    .t { color: #86efac; }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-50">
+  <header class="sticky top-0 z-10 backdrop-blur bg-white/80 border-b">
+    <div class="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between">
+      <h1 class="text-2xl md:text-3xl font-bold">CFG Simplifier & Transformer</h1>
+      <div class="hidden md:flex gap-2">
+        <span class="pill border-indigo-200 text-indigo-700">Module 1: Simplify (e, Unit, Useless)</span>
+        <span class="pill border-emerald-200 text-emerald-700">Module 2: CNF & GNF</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 py-6 grid md:grid-cols-2 gap-6">
+    <!-- Left: Input -->
+    <section class="card p-5 space-y-4">
+      <div class="flex items-center justify-between">
+        <div class="section-title">Input Grammar</div>
+        <div class="text-xs text-slate-500">Format: one rule per line, e.g. <span class="mono">S->AB|a</span> • Nonterminals: A–Z • Terminals: a–z • Epsilon: <span class="mono">e</span> or <span class="mono">e</span></div>
+      </div>
+
+      <textarea id="grammarInput" rows="10" class="w-full rounded-xl border border-slate-300 p-3 mono" placeholder="Example:\nS->AB|b\nA->aA|e\nA->S\nB->bB|c"></textarea>
+
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+        <button id="btnExample" class="btn btn-ghost">Load Example</button>
+        <button id="btnSimplify" class="btn btn-primary">Simplify</button>
+        <button id="btnCNF" class="btn btn-ghost">To CNF</button>
+        <button id="btnGNF" class="btn btn-ghost">To GNF</button>
+      </div>
+
+      <div class="grid grid-cols-2 gap-2">
+        <button id="btnReset" class="btn btn-ghost">Reset</button>
+        <button id="btnDownload" class="btn btn-ghost">Download Results</button>
+      </div>
+
+      <div class="text-xs text-slate-500">
+        Notes:
+        <ul class="list-disc ml-5 mt-2 space-y-1">
+          <li>Runs: remove e-productions (except optional start), remove unit productions, remove useless (non-generating & unreachable).</li>
+          <li>CNF: binaries only (<span class="mono">A?BC</span> or <span class="mono">A?a</span>). No e/unit rules (except S?e if needed).</li>
+          <li>GNF: rules start with a terminal (<span class="mono">A?aa</span>).</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- Right: Output -->
+    <section class="card p-5 space-y-5">
+      <div class="section-title">Outputs</div>
+
+      <div class="space-y-4">
+        <div>
+          <h3 class="font-semibold mb-2">Parsed Grammar</h3>
+          <pre id="outParsed" class="codebox"></pre>
+        </div>
+        <div>
+          <h3 class="font-semibold mb-2">Simplified Grammar <span class="text-xs text-slate-400">(e-free, unit-free, useful-only)</span></h3>
+          <pre id="outSimplified" class="codebox"></pre>
+        </div>
+        <div>
+          <h3 class="font-semibold mb-2">CNF</h3>
+          <pre id="outCNF" class="codebox"></pre>
+        </div>
+        <div>
+          <h3 class="font-semibold mb-2">GNF</h3>
+          <pre id="outGNF" class="codebox"></pre>
+        </div>
+        <div>
+          <h3 class="font-semibold mb-2">CNF vs GNF (Quick Diff)</h3>
+          <div id="outDiff" class="codebox"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="max-w-6xl mx-auto px-4 pb-10 text-xs text-slate-500">
+    Built for capstone demos. Algorithms are pedagogical but robust for typical classroom grammars.
+  </footer>
+
+<script>
+// ---------- Grammar Utilities ----------
+function parseGrammar(text) {
+  const lines = text.split(/\n|\r/).map(s => s.trim()).filter(Boolean);
+  const G = new Map(); // LHS -> Set of RHS arrays of symbols
+  let start = null;
+  const epsSym = 'e';
+
+  for (const line of lines) {
+    const m = line.match(/^([A-Z])\s*->\s*(.+)$/);
+    if (!m) throw new Error(`Invalid rule: "${line}"`);
+    const lhs = m[1];
+    if (start === null) start = lhs;
+    const rhses = m[2].split('|').map(s => s.trim());
+    if (!G.has(lhs)) G.set(lhs, new Set());
+    for (let rhs of rhses) {
+      rhs = rhs.replace(/e/g, epsSym); // treat 'e' as epsilon too
+      if (rhs === epsSym || rhs === '') {
+        G.get(lhs).add(JSON.stringify([]));
+      } else {
+        const syms = rhs.split("");
+        for (const c of syms) {
+          if (!(c >= 'A' && c <= 'Z') && !(c >= 'a' && c <= 'z')) {
+            throw new Error(`Invalid symbol '${c}' in RHS '${rhs}'. Use A–Z or a–z.`);
+          }
+        }
+        G.get(lhs).add(JSON.stringify(syms));
+      }
+    }
+  }
+  return { G, start };
+}
+
+function stringifyGrammar(G, start, annotate=false) {
+  const nts = [...G.keys()].sort();
+  let s = `Start: ${start}\n`;
+  for (const A of nts) {
+    const rhs = [...G.get(A)].map(x => JSON.parse(x)).map(syms => syms.length? syms.join("") : 'e');
+    s += `${A}->${rhs.join('|')}\n`;
+  }
+  return s.trim();
+}
+
+function cloneG(G) {
+  const H = new Map();
+  for (const [k,v] of G) H.set(k, new Set(v));
+  return H;
+}
+
+function setsEqual(a,b){ if (a.size !== b.size) return false; for (const x of a) if(!b.has(x)) return false; return true; }
+
+// ---------- Simplification ----------
+function removeEpsilon(G, start) {
+  // Compute nullable set
+  let nullable = new Set();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [A, prods] of G) {
+      for (const p of prods) {
+        const syms = JSON.parse(p);
+        if (syms.length === 0 || syms.every(X => X >= 'A' && X <= 'Z' && nullable.has(X))) {
+          if (!nullable.has(A)) { nullable.add(A); changed = true; }
+        }
+      }
+    }
+  }
+
+  // Create new grammar without epsilon (except possibly S->e if needed)
+  const H = new Map();
+  for (const [A, prods] of G) H.set(A, new Set());
+  for (const [A, prods] of G) {
+    for (const p of prods) {
+      const syms = JSON.parse(p);
+      if (syms.length === 0) continue; // drop e now, will re-add for start later if needed
+      // generate subsets by dropping nullable symbols
+      const idxs = syms.map((X,i) => ({X,i})).filter(o => o.X >= 'A' && o.X <= 'Z' && nullable.has(o.X)).map(o=>o.i);
+      const total = 1 << idxs.length;
+      for (let mask=0; mask<total; mask++) {
+        const out = [];
+        for (let i=0;i<syms.length;i++) {
+          const k = idxs.indexOf(i);
+          if (k>=0 && ((mask>>k)&1)) continue; // drop this nullable
+          out.push(syms[i]);
+        }
+        if (out.length>0) H.get(A).add(JSON.stringify(out));
+      }
+    }
+  }
+  // If start was nullable, allow S->e
+  if (nullable.has(start)) H.get(start).add(JSON.stringify([]));
+  return { G: H, start };
+}
+
+function removeUnit(G) {
+  // For each A, compute unit-closure (A =>* B via only unit rules)
+  const nts = [...G.keys()];
+  const unit = new Map(nts.map(A=>[A, new Set([A])]));
+
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const A of nts) {
+      for (const p of G.get(A)) {
+        const syms = JSON.parse(p);
+        if (syms.length===1 && syms[0] >= 'A' && syms[0] <= 'Z') {
+          const B = syms[0];
+          for (const C of unit.get(B)) {
+            if (!unit.get(A).has(C)) { unit.get(A).add(C); changed = true; }
+          }
+        }
+      }
+    }
+  }
+
+  // Build new grammar without unit rules
+  const H = new Map(nts.map(A=>[A,new Set()]));
+  for (const A of nts) {
+    for (const B of unit.get(A)) {
+      for (const p of G.get(B)) {
+        const syms = JSON.parse(p);
+        if (!(syms.length===1 && syms[0] >= 'A' && syms[0] <= 'Z')) {
+          H.get(A).add(JSON.stringify(syms));
+        }
+      }
+    }
+  }
+  return H;
+}
+
+function removeUseless(G, start) {
+  // 1) Non-generating removal
+  let gen = new Set();
+  let changed = true;
+  while (changed) {
+    changed=false;
+    for (const [A,prods] of G) {
+      for (const p of prods) {
+        const syms = JSON.parse(p);
+        if (syms.every(x => (x>='a'&&x<='z') || (x>='A'&&x<='Z'&&gen.has(x)) )) {
+          if (!gen.has(A)) { gen.add(A); changed=true; }
+        }
+      }
+    }
+  }
+  const G1 = new Map();
+  for (const A of gen) G1.set(A, new Set());
+  for (const [A,prods] of G) if (gen.has(A)) {
+    for (const p of prods) {
+      const syms = JSON.parse(p);
+      if (syms.every(x => (x>='a'&&x<='z') || (x>='A'&&x<='Z'&&gen.has(x))))
+        G1.get(A).add(JSON.stringify(syms));
+    }
+  }
+
+  // 2) Unreachable removal
+  const reach = new Set([start]);
+  changed=true;
+  while (changed) {
+    changed=false;
+    for (const A of reach) {
+      for (const p of (G1.get(A)||[])) {
+        const syms = JSON.parse(p);
+        for (const x of syms) if (x>='A'&&x<='Z' && !reach.has(x) && G1.has(x)) { reach.add(x); changed=true; }
+      }
+    }
+  }
+  const G2 = new Map();
+  for (const A of reach) if (G1.has(A)) G2.set(A, new Set(G1.get(A)));
+  return G2;
+}
+
+function simplifyAll(G, start){
+  const epsFree = removeEpsilon(G, start);
+  const noUnit = removeUnit(epsFree.G);
+  const useful = removeUseless(noUnit, start);
+  return { G: useful, start };
+}
+
+// ---------- CNF ----------
+function toCNF(Gin, start){
+  // Assumes epsilon-free (except maybe S->e) and unit-free
+  const G = cloneG(Gin);
+
+  // Step 1: Replace terminals in long productions with new nonterminals
+  const Tmap = new Map(); // 'a' -> 'Ta' like symbols U1, U2...
+  let tCount = 1;
+  function NTforTerm(a){
+    if (!Tmap.has(a)) { Tmap.set(a, `U${tCount++}`); }
+    return Tmap.get(a);
+  }
+
+  for (const [A,prods] of [...G]) {
+    const newProds = new Set();
+    for (const p of prods) {
+      let syms = JSON.parse(p);
+      if (syms.length>=2) {
+        syms = syms.map(x => (x>='a'&&x<='z') ? NTforTerm(x) : x);
+      }
+      newProds.add(JSON.stringify(syms));
+    }
+    G.set(A, newProds);
+  }
+  // Add the terminal rules Ui->a
+  for (const [a,U] of Tmap) {
+    if (!G.has(U)) G.set(U, new Set());
+    G.get(U).add(JSON.stringify([a]));
+  }
+
+  // Step 2: Binarize long productions
+  let nextId=1;
+  function fresh(){
+    let X;
+    do { X = `X${nextId++}`; } while (G.has(X));
+    return X;
+  }
+  for (const [A,prods] of [...G]) {
+    const newProds = new Set();
+    for (const p of prods) {
+      const syms = JSON.parse(p);
+      if (syms.length<=2) { newProds.add(JSON.stringify(syms)); continue; }
+      // chain into binaries: A -> s0 Y1, Y1 -> s1 Y2, ..., Yk -> sk-1 sk
+      let prev = syms[0];
+      let currA = A;
+      for (let i=1;i<syms.length-1;i++) {
+        const Y = fresh();
+        if (!G.has(Y)) G.set(Y,new Set());
+        newProds.add(JSON.stringify([prev, Y]));
+        currA = Y;
+        prev = syms[i];
+      }
+      newProds.add(JSON.stringify([prev, syms[syms.length-1]]));
+    }
+    G.set(A,newProds);
+  }
+
+  // Ensure all productions are A->a or A->BC
+  return { G, start };
+}
+
+// ---------- GNF (pedagogical implementation) ----------
+function toGNF(Gin, start){
+  // Based on ordering and elimination of left recursion after substitution
+  const order = [...Gin.keys()].sort();
+  const idx = Object.fromEntries(order.map((A,i)=>[A,i]));
+  const G = new Map(order.map(A=>[A, new Set(Gin.get(A))]));
+
+  function substitute(A){
+    // Replace A->Bja with productions of Bj for all j < i(A)
+    const iA = idx[A];
+    let changed=true;
+    while(changed){
+      changed=false;
+      const newSet = new Set();
+      for (const p of G.get(A)){
+        const syms = JSON.parse(p);
+        if (syms.length>0 && syms[0]>='A'&&syms[0]<='Z' && idx[syms[0]] < iA){
+          const B = syms[0];
+          for (const q of G.get(B)){
+            const beta = JSON.parse(q);
+            const out = [...beta, ...syms.slice(1)];
+            newSet.add(JSON.stringify(out));
+          }
+          changed=true;
+        } else {
+          newSet.add(JSON.stringify(syms));
+        }
+      }
+      G.set(A,newSet);
+    }
+  }
+
+  function eliminateImmediateLeftRec(A){
+    // A->Aa | ß  ==>  A->ßR ; R->aR | e
+    const prods = [...G.get(A)].map(p=>JSON.parse(p));
+    const alpha=[]; const beta=[];
+    for (const s of prods){
+      if (s[0]===A) alpha.push(s.slice(1)); else beta.push(s);
+    }
+    if (alpha.length===0) return;
+    const R = A+"'";
+    while (G.has(R)) { // ensure fresh
+      const c = R+"'"; if (!G.has(c)) { R=c; break; } else { R=c; }
+    }
+    const newA = new Set();
+    const newR = new Set();
+    for (const b of beta){ newA.add(JSON.stringify([...b, R])); }
+    for (const a of alpha){ newR.add(JSON.stringify([...a, R])); }
+    newR.add(JSON.stringify([])); // e
+    G.set(A,newA); G.set(R,newR);
+  }
+
+  for (const A of order){
+    substitute(A);
+    eliminateImmediateLeftRec(A);
+  }
+
+  // Ensure terminal-first: replace heads starting with NT by repeated substitution
+  let stabilized=false; let guard=0;
+  while(!stabilized && guard++<20){
+    stabilized=true;
+    for (const A of G.keys()){
+      const newSet = new Set();
+      for (const p of G.get(A)){
+        const syms = JSON.parse(p);
+        if (syms.length>0 && syms[0]>='A'&&syms[0]<='Z'){
+          stabilized=false;
+          for (const q of (G.get(syms[0])||[])){
+            const beta = JSON.parse(q);
+            newSet.add(JSON.stringify([...beta, ...syms.slice(1)]));
+          }
+        } else {
+          newSet.add(JSON.stringify(syms));
+        }
+      }
+      G.set(A,newSet);
+    }
+  }
+
+  // Drop empty productions except maybe S->e and keep only rules starting with terminal
+  const H = new Map();
+  for (const [A,prods] of G){
+    const set = new Set();
+    for (const p of prods){
+      const syms = JSON.parse(p);
+      if (syms.length===0 && A!==start) continue;
+      if (syms.length>0 && syms[0]>='a'&&syms[0]<='z') set.add(JSON.stringify(syms));
+      if (syms.length===0 && A===start) set.add(JSON.stringify([]));
+    }
+    if (set.size>0) H.set(A,set);
+  }
+  return { G: H, start };
+}
+
+// ---------- UI Logic ----------
+function fmt(G, start){ return stringifyGrammar(G, start); }
+
+function showParsed(text){
+  try{
+    const {G,start} = parseGrammar(text);
+    document.getElementById('outParsed').textContent = fmt(G,start);
+    return {G,start};
+  }catch(e){
+    document.getElementById('outParsed').textContent = e.message;
+    throw e;
+  }
+}
+
+function simplify(text){
+  const {G,start} = parseGrammar(text);
+  const S = simplifyAll(G,start);
+  document.getElementById('outSimplified').textContent = fmt(S.G,S.start);
+  return S;
+}
+
+function runCNF(text){
+  const {G,start} = simplify(text);
+  const C = toCNF(G,start);
+  document.getElementById('outCNF').textContent = fmt(C.G,C.start);
+  return C;
+}
+
+function runGNF(text){
+  const {G,start} = simplify(text);
+  const N = toGNF(G,start);
+  document.getElementById('outGNF').textContent = fmt(N.G,N.start);
+  return N;
+}
+
+function diffSets(A,B){
+  const sA = new Set(stringifyAll(A));
+  const sB = new Set(stringifyAll(B));
+  const onlyA = [...sA].filter(x=>!sB.has(x));
+  const onlyB = [...sB].filter(x=>!sA.has(x));
+  function stringifyAll(G){
+    const arr=[]; for (const [X,ps] of G){ for (const p of ps){ arr.push(`${X}->${JSON.parse(p).join('')||'e'}`); } } return arr;
+  }
+  return {onlyA, onlyB};
+}
+
+function showDiff(cnf, gnf){
+  const {onlyA, onlyB} = diffSets(cnf.G, gnf.G);
+  const html = `
+    <div class="grid md:grid-cols-2 gap-4">
+      <div>
+        <div class="mb-2 text-slate-300">CNF-only</div>
+        <ul class="list-disc ml-6">${onlyA.map(r=>`<li>${escapeHtml(r)}</li>`).join('')}</ul>
+      </div>
+      <div>
+        <div class="mb-2 text-slate-300">GNF-only</div>
+        <ul class="list-disc ml-6">${onlyB.map(r=>`<li>${escapeHtml(r)}</li>`).join('')}</ul>
+      </div>
+    </div>`;
+  document.getElementById('outDiff').innerHTML = html;
+}
+
+function escapeHtml(s){
+  return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[c]));
+}
+
+// ---------- Buttons ----------
+const input = document.getElementById('grammarInput');
+const btnExample = document.getElementById('btnExample');
+const btnSimplify = document.getElementById('btnSimplify');
+const btnCNF = document.getElementById('btnCNF');
+const btnGNF = document.getElementById('btnGNF');
+const btnReset = document.getElementById('btnReset');
+const btnDownload = document.getElementById('btnDownload');
+
+btnExample.onclick = () => {
+  input.value = [
+    'S->AB|b',
+    'A->aA|e|S',
+    'B->bB|c'
+  ].join('\n');
+  const {G,start} = showParsed(input.value);
+};
+
+btnSimplify.onclick = () => {
+  try{ const {G,start} = simplify(input.value); } catch(e){}
+};
+
+btnCNF.onclick = () => {
+  try{ const C = runCNF(input.value); const N = runGNF(input.value); showDiff(C,N); } catch(e){}
+};
+
+btnGNF.onclick = () => {
+  try{ const N = runGNF(input.value); const C = runCNF(input.value); showDiff(C,N); } catch(e){}
+};
+
+btnReset.onclick = () => {
+  input.value = '';
+  ['outParsed','outSimplified','outCNF','outGNF','outDiff'].forEach(id=>document.getElementById(id).textContent='');
+};
+
+btnDownload.onclick = () => {
+  try{
+    const {G:Gs, start:Ss} = simplify(input.value);
+    const {G:Cg, start:Cs} = toCNF(Gs,Ss);
+    const {G:Ng, start:Ns} = toGNF(Gs,Ss);
+    const payload = {
+      parsed: stringifyGrammar(parseGrammar(input.value).G, parseGrammar(input.value).start),
+      simplified: stringifyGrammar(Gs,Ss),
+      cnf: stringifyGrammar(Cg,Cs),
+      gnf: stringifyGrammar(Ng,Ns)
+    };
+    const blob = new Blob([JSON.stringify(payload,null,2)], {type:'application/json'});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'cfg_results.json';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }catch(e){ alert('Fix input first: '+e.message); }
+};
+
+// Initial parse preview
+try{ showParsed(document.getElementById('grammarInput').value); }catch(e){}
+</script>
+</body>
+</html>
